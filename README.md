@@ -74,7 +74,7 @@ Both suites use temporary files and example names. They read the list of desktop
 
 ## License and credits
 
-**No license is in effect yet.** MIT is proposed in [`LICENSE.draft`](LICENSE.draft), pending confirmation of ownership.
+Desktop Namer is released under the [MIT License](LICENSE).
 
 The code was written with AI coding assistants. An early version of the silver effect was inspired by [“QUICKSILVER - Abstract Metal 8K Poster Elements”](https://dribbble.com/shots/27871254-QUICKSILVER-Abstract-Metal-8K-Poster-Elements) by uffo on Dribbble, and was later replaced. No artwork from that pack is included, and this credit says nothing about its license terms. The effect here is drawn entirely in code.
 
