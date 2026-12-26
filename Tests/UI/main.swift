@@ -7,7 +7,11 @@ let testFile = temp.appendingPathComponent("names.json")
 defer { try? FileManager.default.removeItem(at: temp) }
 let live = SpaceReader.read()
 var source = live
-let controller = Controller(file: testFile, read: { source })
+let controller = Controller(file: testFile, read: { source },
+    clicks: ClickSwitching(file: temp.appendingPathComponent("options.json"), permitted: { false }, explain: { false },
+                           request: { fatalError("UI tests never ask for permission") }),
+    press: { _ in fatalError("UI tests never press keys") },
+    adder: DesktopAdder(ready: { false }, toggle: { fatalError("UI tests never open Mission Control") }))
 func settle() { RunLoop.main.run(until: Date().addingTimeInterval(0.16)) }
 
 @MainActor func render(_ view: NSView, _ name: String) throws {

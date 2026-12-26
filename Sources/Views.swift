@@ -11,6 +11,8 @@ final class EditorModel: ObservableObject {
     @Published var groups: [ScreenGroup] = []
     @Published var draft = Settings()
     @Published var error: String?
+    @Published var clicksOn = false
+    var clicksHaveAccess = false
     var readOnly = false
     var save: () -> Void = {}
     var cancel: () -> Void = {}
@@ -50,7 +52,13 @@ struct Editor: View {
             VStack(alignment: .leading, spacing: 5) {
                 Toggle("Show desktop strip", isOn: $model.draft.showStrip)
                     .toggleStyle(.switch).controlSize(.small).disabled(model.readOnly)
-                Text("Visit each desktop once after launch. Click its tab to try switching back, or use Control + Arrow if a shortcut appears. Click the active name to rename.")
+                Toggle("Let clicks switch and add desktops", isOn: $model.clicksOn)
+                    .toggleStyle(.switch).controlSize(.small).disabled(model.readOnly)
+                Text(!model.clicksOn
+                     ? "Off: clicking a name shows the shortcut to use, and + opens Mission Control. Names and the strip work the same."
+                     : model.clicksHaveAccess
+                     ? "On: clicking a name goes there, and + adds a desktop."
+                     : "This needs broad access to your Mac. After you save, Desktop Namer explains it before macOS asks.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }.padding(.vertical, 16)
 
@@ -150,12 +158,13 @@ final class StripSelection {
     var changed: (() -> Void)?
     var exposed = false { didSet { if oldValue != exposed { changed?() } } }
     var position: Int? { didSet { if oldValue != position { changed?() } } }
-    var visited: Set<UUID> = [] { didSet { if oldValue != visited { changed?() } } }
     private(set) var hint: UUID? { didSet { if oldValue != hint { changed?() } } }
     private(set) var pending: UUID? { didSet { if oldValue != pending { changed?() } } }
     private var current: UUID?
+    var direct: () -> Bool = { false }
     var visit: ((UUID) -> Bool)?
     var rename: (() -> Void)?
+    var add: (() -> Void)?
     var grip: ((GripEvent) -> Void)?
     var hover: ((Bool) -> Void)?
     private var timeout: Task<Void, Never>?
@@ -178,11 +187,11 @@ final class StripSelection {
         hint = nil
         pending = key
         guard visit?(key) == true else { showHint(key); return }
-        // isOnActiveSpace and activation requests are not switch confirmations.
-        // Never select a tab speculatively or retry the focus action.
+        // A key press is not proof of a switch. Never select a tab early.
         guard pending == key else { return }
         timeout = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(950))
+            // macOS reports a one-step change after about 0.95 seconds.
+            try? await Task.sleep(for: .milliseconds(1500))
             guard !Task.isCancelled, self?.pending == key else { return }
             self?.showHint(key)
         }

@@ -1,7 +1,7 @@
 import AppKit
 
-// The pencil really belongs to the desktop where it was created. Asking
-// AppKit to focus it is a request, not proof of a desktop change.
+// The pencil really belongs to the desktop where it was created. It opens
+// Rename, and it can bring back a missing strip.
 @MainActor
 final class DesktopPencil: NSWindow {
     let button = RenameButton(frame: CGRect(origin: .zero, size: StripLayout.buttonSize))
@@ -94,22 +94,6 @@ final class PencilSet {
         pencil.button.onRestore = restore
         pencil.button.hover = hover
         return pencil
-    }
-
-    func requestFocus(_ key: UUID) -> Bool {
-        requestFocus(key, onSpace: { $0.isOnActiveSpace }) { destination in
-            destination.makeKeyAndOrderFront(nil)
-            NSApp.activate()
-        }
-    }
-
-    func requestFocus(_ key: UUID, onSpace: (DesktopPencil) -> Bool,
-                      focus: (DesktopPencil) -> Void) -> Bool {
-        guard let current, let destination = windows[key], destination !== current,
-              !onSpace(destination), onSpace(current),
-              destination.screen == current.screen else { return false }
-        focus(destination)
-        return true
     }
 
     func hide() {

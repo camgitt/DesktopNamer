@@ -116,6 +116,11 @@ final class StripPanel: NSObject {
     private let visit: (UUID) -> Bool
     private let rename: (NSButton) -> Void
     private var layout: StripLayout?
+    var direct: () -> Bool = { false }
+    var add: () -> Void = {}
+    // Clicking the current name offers more than Rename. The pencil still
+    // goes straight to it.
+    var options: ((NSView, NSRect) -> Void)?
 
     let pencils = PencilSet()
     var control: DesktopPencil { pencils.current! }
@@ -157,12 +162,16 @@ final class StripPanel: NSObject {
     private func makeStrip(_ key: UUID?) -> DesktopStrip {
         let strip = DesktopStrip(key: key)
         strip.selection.visit = visit
+        strip.selection.direct = { [weak self] in self?.direct() ?? false }
         strip.selection.rename = { [weak self, weak strip] in
             // An arriving strip already marks its own tab. Its pencil only
             // becomes current once macOS confirms the change.
-            guard let self, strip === self.current, let button = self.pencils.current?.button else { return }
-            self.rename(button)
+            guard let self, let strip, strip === self.current, let button = self.pencils.current?.button else { return }
+            if let options = self.options, let view = strip.view,
+               let tab = view.tabs.first(where: { $0.item.key == strip.key }) { options(view, tab.frame) }
+            else { self.rename(button) }
         }
+        strip.selection.add = { [weak self] in self?.add() }
         strip.selection.grip = { [weak self, weak strip] event in
             guard let self, strip === self.current else { return }
             self.handleGrip(event)
@@ -301,6 +310,10 @@ final class StripPanel: NSObject {
         pencils.place(pair.button)
     }
 
+    func refreshHelp() {
+        for strip in all { strip.selection.changed?() }
+    }
+
     func hide() {
         check?.cancel()
         check = nil
@@ -347,7 +360,6 @@ final class StripPanel: NSObject {
         pencils.display(display, frame: button, present: present, order: order)
         placeAll()
         for strip in all {
-            strip.selection.visited = pencils.visited
             // Never rely on having received every visibility event.
             if strip !== destination { refreshExposure(of: strip) }
         }

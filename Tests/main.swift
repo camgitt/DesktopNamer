@@ -149,17 +149,131 @@ precondition(labels.renaming(b, to: "Edited", current: dual.activeSpace(on: "MAI
 precondition(labels.renaming(b, to: "Edited", current: dual.activeSpace(on: "DISCONNECTED")) == nil)
 print("PASS: strip/button separation, narrow and offset screens, display-specific rename, disconnected display")
 
-var attempts = [UUID]()
-let tab = DesktopTab(displayID: "MAIN", target: b)
-precondition(tab.request(in: activeA) { attempts.append($0); return true })
-precondition(tab.request(in: activeB) { attempts.append($0); return true })
-precondition(!tab.request(in: dual) { attempts.append($0); return true })
-precondition(!tab.request(in: []) { attempts.append($0); return true })
-precondition(!tab.request(in: activeA) { _ in false })
-precondition(attempts == [b] && activeA[0].current?.key == a)
 precondition(DesktopTab.shortcut(from: 1, to: 2) == "⌃→")
 precondition(DesktopTab.shortcut(from: 5, to: 1) == "⌃← ×4")
-print("PASS: tab targets exact UUID on same display, deleted and current targets ignored, shortcut hints")
+print("PASS: shortcut hints")
+
+// Click switching. Presses are recorded here and never sent to macOS.
+let arrowLeft = Hotkey(key: 123, flags: [.maskControl, .maskSecondaryFn])
+let arrowRight = Hotkey(key: 124, flags: [.maskControl, .maskSecondaryFn])
+precondition(Hotkey.parse(nil) == [79: arrowLeft, 81: arrowRight], "Arrows are on and direct shortcuts off by default")
+func setting(_ on: Bool, _ numbers: [Int]? = nil) -> [String: Any] {
+    var entry: [String: Any] = ["enabled": on]
+    if let numbers { entry["value"] = ["type": "standard", "parameters": numbers] as [String: Any] }
+    return entry
+}
+let custom = Hotkey.parse(["79": setting(false), "81": setting(true, [65535, 124, 0x980000]),
+                           "118": setting(true), "119": setting(true, [50, 19, 0x40000]), "120": setting(false, [51, 20, 0x40000])])
+precondition(custom[79] == nil && custom[81] == Hotkey(key: 124, flags: CGEventFlags(rawValue: 0x980000)))
+precondition(custom[118] == Hotkey(key: 18, flags: .maskControl) && custom[119]?.key == 19 && custom[120] == nil)
+
+// Desktop, desktop, full-screen app, desktop, desktop.
+let stops = (0..<5).map { $0 == 2 ? nil : UUID() }
+func row(_ active: Int) -> [Display] {
+    [Display(id: "MAIN", spaces: stops.enumerated().map { Space(key: $1, position: $0 + 1, isDesktop: $1 != nil, active: $0 == active) })]
+}
+let usual = Hotkey.parse(nil)
+func route(_ from: Int, _ to: Int, _ keys: [Int: Hotkey]) -> DesktopRoute? {
+    DesktopRoute.find(to: stops[to]!, on: "MAIN", in: row(from), keys: keys)
+}
+precondition(route(0, 1, usual) == DesktopRoute(press: arrowRight, count: 1))
+precondition(route(4, 0, usual) == DesktopRoute(press: arrowLeft, count: 4))
+precondition(route(2, 3, usual) == DesktopRoute(press: arrowRight, count: 1), "Leave a full-screen app too")
+precondition(route(1, 1, usual) == nil && route(1, 0, [81: arrowRight]) == nil)
+precondition(route(0, 3, [120: Hotkey(key: 20, flags: .maskControl)])?.press.key == 20, "Direct shortcuts skip full-screen apps")
+let twoScreens = row(0) + [Display(id: "SIDE", spaces: [Space(key: UUID(), position: 1, isDesktop: true, active: true)])]
+precondition(DesktopRoute.find(to: stops[1]!, on: "MAIN", in: twoScreens, keys: custom)?.press == custom[81])
+precondition(DesktopRoute.find(to: UUID(), on: "MAIN", in: row(0), keys: usual) == nil)
+precondition(DesktopRoute.find(to: stops[1]!, on: "GONE", in: row(0), keys: usual) == nil)
+
+var place = 0, dropped = 0, pressed = [Hotkey](), permitted = false, takenOver = false
+let switcher = DesktopSwitcher(read: { row(place) }, ready: { permitted }, keys: { usual }, press: { key in
+    pressed.append(key)
+    if dropped > 0 { dropped -= 1 } else { place += key == arrowRight ? 1 : -1 }
+    if takenOver { place = 0 }
+}, gap: .milliseconds(5), settle: .milliseconds(30))
+func wait() { RunLoop.main.run(until: Date().addingTimeInterval(0.25)) }
+precondition(!switcher.go(to: stops[1]!, on: "MAIN") && pressed.isEmpty, "Never press keys without permission")
+permitted = true
+precondition(switcher.go(to: stops[4]!, on: "MAIN")); wait()
+precondition(place == 4 && pressed.count == 4)
+pressed = []; dropped = 1
+precondition(switcher.go(to: stops[0]!, on: "MAIN")); wait()
+precondition(place == 0 && pressed.count == 5, "Make up for one dropped press, once")
+pressed = []; takenOver = true
+precondition(switcher.go(to: stops[3]!, on: "MAIN")); wait()
+precondition(place == 0 && pressed.count == 3, "Don’t fight a user who goes back")
+print("PASS: click switching respects permission, custom and disabled shortcuts, full-screen apps and dropped presses")
+
+// The user's choice. The macOS prompt and the app's own dialog are replaced
+// with counters here, so nothing is shown and no permission is touched.
+let optionFile = directory.appendingPathComponent("options.json")
+let namesBefore = try Data(contentsOf: file)
+var hasAccess = false, answer = false, explained = 0, asked = 0
+@MainActor
+func choice() -> ClickSwitching {
+    ClickSwitching(file: optionFile, permitted: { hasAccess }, explain: { explained += 1; return answer }, request: { asked += 1 })
+}
+var clicks = choice()
+precondition(!clicks.isOn && !clicks.isReady && explained == 0 && asked == 0, "Off by default, and nothing is asked")
+clicks.askAgain()
+precondition(asked == 0, "Never ask while it’s off")
+precondition(clicks.turnOn() && !clicks.isOn && explained == 1 && asked == 0, "Not Now changes nothing")
+precondition(!FileManager.default.fileExists(atPath: optionFile.path))
+answer = true
+precondition(clicks.turnOn() && clicks.isOn && !clicks.isReady && explained == 2 && asked == 1, "Ask macOS once, after Continue")
+precondition(choice().isOn, "Remember the choice")
+hasAccess = true
+precondition(clicks.isReady)
+
+place = 0; pressed = []; dropped = 0; takenOver = false
+let chosen = DesktopSwitcher(read: { row(place) }, ready: { clicks.isReady }, keys: { usual }, press: { key in
+    pressed.append(key); place += 1
+    if pressed.count == 2 { _ = clicks.turnOff() }
+}, gap: .milliseconds(5), settle: .milliseconds(30))
+precondition(chosen.go(to: stops[4]!, on: "MAIN")); wait()
+precondition(pressed.count == 2 && place == 2, "Turning it off stops a trip that has already started")
+precondition(hasAccess && !clicks.isOn && !clicks.isReady, "Off, even though macOS still allows the app")
+precondition(!chosen.go(to: stops[4]!, on: "MAIN") && pressed.count == 2)
+precondition(!choice().isOn && !choice().isReady, "Still off after reopening, with access in place")
+clicks = choice()
+precondition(clicks.turnOn() && clicks.isReady && explained == 2 && asked == 1, "No prompt if macOS already allows it")
+try Data("damaged".utf8).write(to: optionFile)
+precondition(!choice().isOn, "A damaged choice counts as off")
+let blocked = ClickSwitching(file: file.appendingPathComponent("options.json"), permitted: { true }, explain: { true }, request: { asked += 1 })
+precondition(!blocked.turnOn() && !blocked.isOn, "Stay off if the choice can’t be saved")
+let namesAfter = try Data(contentsOf: file)
+precondition(namesAfter == namesBefore && asked == 1, "Names are never touched")
+func named(_ major: Int, _ minor: Int) -> String {
+    ClickSwitching.accessName(OperatingSystemVersion(majorVersion: major, minorVersion: minor, patchVersion: 0))
+}
+precondition(named(14, 0) == "Accessibility" && named(26, 5) == "Accessibility")
+precondition(named(27, 0) == "Device Control and Data Access" && named(27, 2) == named(27, 0))
+precondition(named(27, 3) == "System & App Protection Override" && named(28, 0) == named(27, 3))
+print("PASS: click switching is off by default, asks only after a yes, turns off with access still granted, and leaves names alone")
+// The plus button. Mission Control is simulated and never opened here.
+var overviewOpen = false, toggles = 0, tries = 0, appears = 3, adderReady = false, stopAt = Int.max, trouble = false
+let adder = DesktopAdder(ready: { adderReady }, toggle: { toggles += 1; overviewOpen.toggle() }, isOpen: { overviewOpen }, press: { _ in
+    tries += 1
+    if tries == stopAt { adderReady = false }
+    return tries >= appears ? !trouble : nil
+}, step: .milliseconds(2), settle: .milliseconds(5))
+adder.add(on: nil); wait()
+precondition(toggles == 1 && overviewOpen && tries == 0, "When off, only open Mission Control")
+overviewOpen = false; toggles = 0; adderReady = true
+adder.add(on: nil); adder.add(on: nil); wait()
+precondition(toggles == 2 && !overviewOpen && tries == 3, "Open, wait for the button, press once, close. Ignore a double click")
+toggles = 0; tries = 0; appears = Int.max
+adder.add(on: nil); wait()
+precondition(toggles == 1 && overviewOpen && tries == 40, "Leave it open for the user if the button isn’t found")
+overviewOpen = false; toggles = 0; tries = 0; stopAt = 2
+adder.add(on: nil); wait()
+precondition(tries == 2 && toggles == 1, "Turning it off stops the attempt")
+overviewOpen = false; toggles = 0; tries = 0; stopAt = Int.max; adderReady = true; appears = 2; trouble = true
+adder.add(on: nil); wait()
+precondition(tries == 2 && toggles == 1 && overviewOpen, "Never press twice, even if macOS reports a problem")
+print("PASS: plus opens Mission Control when off, adds one desktop when on, never presses twice, and gives up safely")
+print("Permission name on this Mac: \(ClickSwitching.accessName())")
 
 let placementFile = directory.appendingPathComponent("positions.json")
 let store = PlacementStore(file: placementFile)

@@ -5,6 +5,10 @@ final class Controller: NSObject, NSApplicationDelegate {
     let model = EditorModel()
     private let file: URL
     private let read: () -> [Display]
+    private let clicks: ClickSwitching
+    private let switcher: DesktopSwitcher
+    private let adder: DesktopAdder
+    private var optionsDisplayID: String?
     private lazy var placements = PlacementStore(file: file.deletingLastPathComponent().appendingPathComponent("positions.json"))
     private var settings = Settings()
     private var status: NSStatusItem!
@@ -27,9 +31,15 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
     var statusText: String? { status.button?.title }
 
-    init(file: URL, read: @escaping () -> [Display] = SpaceReader.read) {
+    init(file: URL, read: @escaping () -> [Display] = SpaceReader.read,
+         clicks: ClickSwitching? = nil, press: @escaping (Hotkey) -> Void = DesktopSwitcher.post,
+         adder: DesktopAdder? = nil) {
+        let clicks = clicks ?? ClickSwitching(file: file.deletingLastPathComponent().appendingPathComponent("options.json"))
         self.file = file
         self.read = read
+        self.clicks = clicks
+        self.adder = adder ?? DesktopAdder(ready: { clicks.isReady })
+        switcher = DesktopSwitcher(read: read, ready: { clicks.isReady }, press: press)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -139,15 +149,13 @@ final class Controller: NSObject, NSApplicationDelegate {
                 do { try self?.placements.save(position, for: id) }
                 catch { NSLog("Desktop Namer could not save the strip position.") }
             }, visit: { [weak self] key in
-                guard let self, let panel = panels[id] else { return false }
-                let result = DesktopTab(displayID: id, target: key).request(in: read()) {
-                    panel.pencils.requestFocus($0)
-                }
-                if result { monitor.changed() }
-                return result
+                self?.switcher.go(to: key, on: id) ?? false
             }, rename: { [weak self] button in
                 self?.renameCurrent(from: button, on: id)
             })
+            panel.direct = { [clicks] in clicks.isReady }
+            panel.add = { [weak self] in self?.addDesktop(on: id) }
+            panel.options = { [weak self] view, tab in self?.showOptions(on: id, from: view, tab: tab) }
             panel.update(display: group.display, frame: frame, settings: settings,
                          previous: interrupted.removeValue(forKey: id)?.key)
             panels[id] = panel
@@ -188,10 +196,8 @@ final class Controller: NSObject, NSApplicationDelegate {
     @objc private func clicked() {
         if popover.isShown { popover.close(); return }
         guard NSApp.currentEvent?.type == .rightMouseUp else { renameCurrent(); return }
-        let menu = NSMenu()
-        menu.addItem(withTitle: "Edit Desktop Names…", action: #selector(showEditor), keyEquivalent: "").target = self
-        menu.addItem(.separator())
-        menu.addItem(withTitle: "Quit Desktop Namer", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        optionsDisplayID = nil
+        let menu = makeMenu()
         status.menu = menu
         status.button?.performClick(nil)
         status.menu = nil
@@ -202,11 +208,97 @@ final class Controller: NSObject, NSApplicationDelegate {
         return true
     }
 
+    func makeMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Edit Desktop Names…", action: #selector(showEditor), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        addClickItems(to: menu)
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Quit Desktop Namer", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        return menu
+    }
+
+    // Shown when the user clicks the desktop they’re already on.
+    func makeOptions(for name: String?) -> NSMenu {
+        let menu = NSMenu()
+        let rename = name.map { "Rename “\($0)”…" } ?? "Rename This Desktop…"
+        menu.addItem(withTitle: rename, action: #selector(renameFromOptions), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Edit All Names…", action: #selector(showEditor), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        addClickItems(to: menu)
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Hide Strip", action: #selector(hideStrip), keyEquivalent: "").target = self
+        return menu
+    }
+
+    private func showOptions(on displayID: String, from view: NSView, tab: NSRect) {
+        optionsDisplayID = displayID
+        let menu = makeOptions(for: currentSpace(on: displayID)?.label(settings))
+        menu.popUp(positioning: nil, at: NSPoint(x: tab.minX, y: tab.minY - 4), in: view)
+    }
+
+    @objc private func renameFromOptions() {
+        guard let id = optionsDisplayID, let panel = panels[id] else { renameCurrent(); return }
+        renameCurrent(from: panel.button, on: id)
+    }
+
+    // The editor’s “Show desktop strip” switch brings it back.
+    @objc private func hideStrip() {
+        guard !model.readOnly else { showEditor(); return }
+        var updated = settings
+        updated.showStrip = false
+        do {
+            try updated.save(to: file)
+            settings = updated
+            refresh(force: true)
+        } catch { NSLog("Desktop Namer could not hide the strip.") }
+    }
+
+    @objc private func newDesktop() { addDesktop(on: optionsDisplayID) }
+
+    private func addDesktop(on displayID: String?) {
+        let screen = NSScreen.screens.first {
+            guard let number = $0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32,
+                  let uuid = CGDisplayCreateUUIDFromDisplayID(number)?.takeRetainedValue() else { return false }
+            return (CFUUIDCreateString(nil, uuid) as String).uppercased() == displayID
+        } ?? NSScreen.screens.first
+        adder.add(on: screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32)
+    }
+
+    private func addClickItems(to menu: NSMenu) {
+        menu.addItem(withTitle: "New Desktop", action: #selector(newDesktop), keyEquivalent: "").target = self
+        // A working switch, not a status. It stays available whether or not
+        // macOS has given access. A dash means on, but still without access.
+        let toggle = menu.addItem(withTitle: "Let Clicks Switch and Add Desktops", action: #selector(toggleClicks), keyEquivalent: "")
+        toggle.target = self
+        toggle.state = clicks.isReady ? .on : (clicks.isOn ? .mixed : .off)
+        if clicks.isOn, !clicks.hasAccess {
+            menu.addItem(withTitle: "Allow Access in System Settings…", action: #selector(askAgain), keyEquivalent: "").target = self
+        }
+    }
+
+    @objc private func toggleClicks() { setClicks(!clicks.isOn) }
+    @objc private func askAgain() { clicks.askAgain() }
+
+    private func setClicks(_ on: Bool) {
+        let saved = on ? clicks.turnOn() : clicks.turnOff()
+        for panel in panels.values { panel.refreshHelp() }
+        guard !saved else { return }
+        let alert = NSAlert()
+        alert.messageText = "Couldn’t save this choice"
+        alert.informativeText = on ? "Clicks still won’t switch or add desktops."
+            : "It’s off for now, but it may come back on the next time you open Desktop Namer."
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
+    }
+
     @objc func showEditor() {
         if popover.isShown { popover.close() }
         refresh()
         if editor?.isVisible != true {
             model.draft = settings
+            model.clicksOn = clicks.isOn
+            model.clicksHaveAccess = clicks.hasAccess
             if !model.readOnly { model.error = nil }
             let host = NSHostingView(rootView: Editor(model: model))
             let panel = NSPanel(contentRect: NSRect(origin: .zero, size: host.fittingSize),
@@ -240,6 +332,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             settings = updated
             editor?.close()
             refresh(force: true)
+            if model.clicksOn != clicks.isOn { setClicks(model.clicksOn) }
         } catch {
             model.error = "Couldn’t save desktop names. \(error.localizedDescription)"
         }

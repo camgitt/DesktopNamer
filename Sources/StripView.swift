@@ -38,9 +38,8 @@ final class TabButton: NSButton {
 
     func refresh(plain: Bool) {
         self.plain = plain
-        let known = item.key.map(selection.visited.contains) ?? false
-        let help = known ? "Try switching to \(item.name)" : "Visit \(item.name) once with \(shortcut)"
-        let label = active ? "Rename \(item.name)" : (isEnabled ? help : "Use Control and the arrow keys")
+        let help = selection.direct() ? "Switch to \(item.name)" : "Press \(shortcut) for \(item.name)"
+        let label = active ? "Options for \(item.name)" : (isEnabled ? help : "Use Control and the arrow keys")
         if toolTip != label {
             toolTip = label
             setAccessibilityLabel(label)
@@ -92,6 +91,29 @@ final class TabButton: NSButton {
     }
 }
 
+@MainActor
+final class AddButton: NSButton {
+    var add: (() -> Void)?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        target = self
+        action = #selector(choose)
+        isBordered = false
+        title = ""
+        image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
+        imagePosition = .imageOnly
+        setButtonType(.momentaryChange)
+        contentTintColor = .labelColor
+        toolTip = "New desktop"
+        setAccessibilityLabel("New desktop")
+    }
+    required init?(coder: NSCoder) { nil }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    @objc private func choose() { add?() }
+}
+
 // This clock belongs to the visible transfer. A cache callback, a layout
 // update or a long wait for the first display tick must not spend its time.
 private struct VisiblePour {
@@ -124,6 +146,7 @@ private struct VisiblePour {
 final class StripView: NSView {
     let selection: StripSelection
     let tabs: [TabButton]
+    let plus: AddButton
     let playback = PlaybackView(frame: .zero)
     private var tracking: NSTrackingArea?
     private var target: CGRect?
@@ -157,11 +180,14 @@ final class StripView: NSView {
         let widths = groups.map { row in row.reduce(CGFloat(-4)) { $0 + buttons[$1].frame.width + 4 } }
         let width = widths.max() ?? 0
         let height = CGFloat(4 + 28 * max(1, groups.count))
-        super.init(frame: CGRect(x: 0, y: 0, width: 25 + width, height: height))
+        plus = AddButton(frame: CGRect(x: 23 + width, y: height / 2 - 12, width: 20, height: 24))
+        super.init(frame: CGRect(x: 0, y: 0, width: 25 + width + StripLayout.addWidth, height: height))
         wantsLayer = true
         let grip = GripView(frame: CGRect(x: 4, y: height / 2 - 12, width: 16, height: 24))
         grip.send = { [weak selection] in selection?.grip?($0) }
         addSubview(grip)
+        plus.add = { [weak selection] in selection?.add?() }
+        addSubview(plus)
         for (index, row) in groups.enumerated() {
             var x = 21 + floor((width - widths[index]) / 2)
             for i in row {

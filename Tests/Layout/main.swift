@@ -43,6 +43,12 @@ func verify(_ count: Int, _ width: CGFloat) {
             precondition(visible > 3)
         }
     }
+    var adds = 0
+    panel.add = { adds += 1 }
+    precondition(host.bounds.contains(host.plus.frame) && host.tabs.allSatisfy { !$0.frame.intersects(host.plus.frame) })
+    precondition(host.plus.image != nil && host.plus.superview === host)
+    host.plus.performClick(nil)
+    precondition(adds == 1 && clicks == 0 && requested.isEmpty)
     let frame = panel.window.frame
     let control = panel.control
     precondition(!control.isVisible && !panel.window.isVisible)
@@ -166,21 +172,79 @@ for count in 1...5 {
 }
 let route = PencilSet()
 let rect = NSRect(origin: CGPoint(x: 150, y: 160), size: StripLayout.buttonSize)
-var focused: DesktopPencil?
 route.display(snapshot(2, 0), frame: rect, present: false)
 let firstPencil = route.current!
-precondition(!route.requestFocus(keys[1], onSpace: { _ in true }, focus: { _ in fatalError("Unvisited") }))
 route.display(snapshot(2, 1), frame: rect, present: false)
-let secondPencil = route.current!
-precondition(firstPencil !== secondPencil)
-precondition(route.requestFocus(keys[0], onSpace: { $0 === secondPencil }, focus: { focused = $0 }))
-precondition(focused === firstPencil && !firstPencil.isVisible && !secondPencil.isVisible)
-precondition(!route.requestFocus(keys[0], onSpace: { _ in true }, focus: { _ in fatalError("Same space") }))
+precondition(route.current !== firstPencil && !firstPencil.isVisible && route.current?.isVisible == false)
 route.display(snapshot(1, 0), frame: rect, present: false)
 precondition(route.visited == Set([keys[0]]) && route.current === firstPencil)
 route.hide()
 precondition(route.visited.isEmpty && route.current == nil)
-print("PASS: simulated AppKit routing to correct own window, unvisited, same-Space and removal cases")
+print("PASS: one pencil per desktop, reused on return and removed with its desktop")
+
+// Use the app's real menu, without showing it. The first version with click
+// switching had a checkmark here that couldn't be turned off.
+@MainActor
+func verifyMenu() {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    var access = false, asked = 0, explained = 0, answer = false, opened = 0
+    let clicks = ClickSwitching(file: folder.appendingPathComponent("options.json"), permitted: { access },
+                                explain: { explained += 1; return answer }, request: { asked += 1 })
+    let controller = Controller(file: folder.appendingPathComponent("names.json"), read: { [] }, clicks: clicks,
+                                press: { _ in fatalError("Menus never press keys") },
+                                adder: DesktopAdder(ready: { clicks.isReady }, toggle: { opened += 1 }, isOpen: { false },
+                                                    press: { _ in fatalError("Off here, so never pressed") }))
+    let title = "Let Clicks Switch and Add Desktops", allow = "Allow Access in System Settings…"
+    func state() -> NSControl.StateValue {
+        let item = controller.makeMenu().item(withTitle: title)!
+        precondition(item.action != nil && item.target === controller, "The switch always works")
+        return item.state
+    }
+    func pick(_ name: String) {
+        let menu = controller.makeMenu()
+        menu.performActionForItem(at: menu.indexOfItem(withTitle: name))
+    }
+    precondition(state() == .off && controller.makeMenu().item(withTitle: allow) == nil && asked == 0)
+    pick("New Desktop")
+    precondition(opened == 1 && asked == 0 && explained == 0, "New Desktop never forces a permission")
+    let options = controller.makeOptions(for: "Design")
+    precondition(options.items.filter { !$0.isSeparatorItem }.map(\.title)
+        == ["Rename “Design”…", "Edit All Names…", "New Desktop", title, "Hide Strip"])
+    precondition(options.items.allSatisfy { $0.isSeparatorItem || ($0.action != nil && $0.target === controller) })
+    pick(title)
+    precondition(state() == .off && explained == 1 && asked == 0, "Not Now")
+    answer = true
+    pick(title)
+    precondition(state() == .mixed && asked == 1, "On, but waiting for macOS")
+    pick(allow)
+    precondition(asked == 2 && state() == .mixed)
+    access = true
+    precondition(state() == .on && controller.makeMenu().item(withTitle: allow) == nil)
+    pick(title)
+    precondition(state() == .off && !clicks.isReady && access, "Off without changing the macOS permission")
+    pick(title)
+    precondition(state() == .on && explained == 2 && asked == 2)
+    precondition(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("names.json").path))
+    print("PASS: menu switch is off at first, asks only after Continue, and turns on and off with access already granted")
+    print("PASS: options for the current desktop, and New Desktop works without access")
+}
+verifyMenu()
+@MainActor
+func verifyOptions() {
+    var shown: [NSRect] = [], renames = 0
+    let panel = StripPanel(visit: { _ in fatalError("Not a switch") }, rename: { _ in renames += 1 })
+    panel.options = { _, tab in shown.append(tab) }
+    panel.update(display: snapshot(3, 1), frame: CGRect(x: 0, y: 0, width: 1352, height: 840), settings: stored, present: false)
+    let view = panel.labelView!
+    view.tabs[1].performClick(nil)
+    precondition(shown == [view.tabs[1].frame] && renames == 0, "The current name opens its options")
+    panel.button.performClick(nil)
+    precondition(renames == 1 && shown.count == 1, "The pencil still renames directly")
+    panel.hide()
+    print("PASS: current name opens options, pencil renames")
+}
+verifyOptions()
 let testSelection = StripSelection()
 let two = snapshot(2, 0)
 let pair = StripLayout(display: two, settings: stored, frame: .zero).items
@@ -193,9 +257,9 @@ precondition(focusCount == 1 && testSelection.position == 1 && testSelection.pen
 testSelection.observe(position: 2, key: keys[1])
 precondition(testSelection.pending == nil && testSelection.hint == nil)
 testSelection.choose(pair[0])
-RunLoop.main.run(until: Date().addingTimeInterval(1.15))
+RunLoop.main.run(until: Date().addingTimeInterval(1.75))
 precondition(testSelection.hint == keys[0] && testSelection.position == 2 && testSelection.pending == nil)
-print("PASS: simulated focus success, duplicate suppression and timeout without moving highlight")
+print("PASS: simulated switch success, duplicate suppression and timeout without moving highlight")
 let live = SpaceReader.read()
 print("PASS: 25 hidden layouts, 75 simulated selections and button actions, 100 corner drags, saved positions, resets, hover opacity, 20 pt pencil")
 print("Live snapshot only: \(live.map { $0.spaces.count }) Spaces by display")

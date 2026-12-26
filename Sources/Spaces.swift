@@ -111,7 +111,8 @@ struct StripLayout: Equatable {
     let frame: CGRect
     static let buttonSize = CGSize(width: 20, height: 20)
     static let gap: CGFloat = 5
-    private var available: CGFloat { frame.width - 54 - Self.buttonSize.width - Self.gap }
+    static let addWidth: CGFloat = 22
+    private var available: CGFloat { frame.width - 54 - Self.addWidth - Self.buttonSize.width - Self.gap }
     var columns: Int {
         let capacity = max(1, Int(available / 162))
         let count = max(1, items.count)
@@ -176,20 +177,8 @@ extension Array where Element == Display {
     }
 }
 
-// Validate the clicked UUID against a fresh snapshot. Never direct an
-// activation to a different display, a deleted Space or a stale slot.
-struct DesktopTab {
-    let displayID: String
-    let target: UUID
-
-    func request(in displays: [Display], focus: (UUID) -> Bool) -> Bool {
-        guard let display = displays.first(where: { $0.id == displayID }),
-              display.current?.key != nil,
-              let desktop = display.spaces.first(where: { $0.key == target && $0.isDesktop })
-        else { return false }
-        return desktop.active || focus(target)
-    }
-
+// The hint a tab shows when a click can't switch.
+enum DesktopTab {
     static func shortcut(from position: Int?, to target: Int) -> String {
         guard let position, position != target else { return "" }
         let arrow = target < position ? "⌃←" : "⌃→"
